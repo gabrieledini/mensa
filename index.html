@@ -80,10 +80,15 @@
       <div class="row">
         <input id="data" type="date" style="max-width:200px">
         <button class="btn sec" id="bLoad">Carica menu</button>
-        <button class="btn sec" id="bNotif">Attiva promemoria</button>
+        <button class="btn sec" id="bNotif">Attiva notifiche push</button>
+        <button class="btn sec" id="bFatto">Ho già prenotato</button>
+        <button class="btn sec hidden" id="bTest">Prova notifica</button>
       </div>
       <div id="menu"></div>
-      <div class="row" style="margin-top:16px"><button class="btn" id="bBook" disabled>Prenota</button></div>
+      <div class="row" style="margin-top:16px">
+        <button class="btn" id="bBook" disabled>Prenota</button>
+        <button class="btn sec hidden" id="bAnnulla">Annulla prenotazione</button>
+      </div>
       <div id="mainMsg"></div>
     </div>
 
@@ -164,35 +169,46 @@ $("bReset").onclick = () => { if (confirm("Cancellare le credenziali salvate?"))
 $("bLock").onclick = () => { cred = null; menuData = null; $("menu").innerHTML = ""; show("vLock"); };
 $("bSito").onclick = () => window.open(SITE, "_blank");
 
-function enterMain() { show("vMain"); $("data").value = today(); refreshBadge(); loadMenu(); }
+function enterMain() { show("vMain"); $("data").value = today(); syncBooked(); loadMenu(); }
 
 // ---------- Menu e prenotazione ----------
-function refreshBadge() {
+let refreshBadge = function () {
   const b = isBooked($("data").value || today());
   $("badge").textContent = b ? "✓ Prenotato" : "Non prenotato";
   $("badge").className = "badge " + (b ? "ok" : "ko");
 }
-$("data").onchange = () => { refreshBadge(); loadMenu(); };
+$("data").onchange = () => { syncBooked(); loadMenu(); };
 $("bLoad").onclick = loadMenu;
 
 async function loadMenu() {
   const d = $("data").value; $("menu").innerHTML = '<p class="muted">Caricamento…</p>'; msg("mainMsg"); $("bBook").disabled = true;
   try {
     menuData = await call("menu", { data: d });
-    if (menuData.prenotato) { localStorage.setItem(bookedKey(d), "1"); refreshBadge(); }
-    if (!menuData.portate?.length) {
-      $("menu").innerHTML = '<p class="muted">Nessun piatto (adapter da completare?). Risposta grezza:</p><pre></pre>';
-      $("menu").querySelector("pre").textContent = JSON.stringify(menuData.raw ?? menuData, null, 2);
-      return;
-    }
-    $("menu").innerHTML = menuData.portate.map((p, i) => `
+    if (menuData.prenotato && !isBooked(d)) markBooked(d);
+    $("bAnnulla").classList.toggle("hidden", !menuData.prenotato);
+    $("bBook").textContent = menuData.prenotato ? "Modifica prenotazione" : "Prenota";
+    if (!menuData.portate?.length) { $("menu").innerHTML = '<p class="muted">Nessun piatto disponibile per questo giorno.</p>'; return; }
+    const scelti = new Set(menuData.scelti || []);
+    const info = [menuData.prenotato ? "<b>Prenotazione già presente</b> (piatti scelti preselezionati)" : "",
+      menuData.scadenza ? "Prenotabile entro: " + esc(menuData.scadenza) : ""].filter(Boolean).join(" · ");
+    $("menu").innerHTML = (info ? `<p class="muted">${info}</p>` : "") + menuData.portate.map((p, i) => `
       <div class="portata"><h3>${esc(p.nome)}</h3>
-      ${p.piatti.map(x => `<label class="piatto"><input type="radio" name="p${i}" value="${esc(x.id)}">
+      ${p.piatti.map(x => `<label class="piatto"><input type="radio" name="p${i}" value="${esc(x.id)}"${scelti.has(x.id) ? " checked" : ""}>
         <span>${esc(x.nome)}${x.note ? `<small>${esc(x.note)}</small>` : ""}</span></label>`).join("")}
       </div>`).join("");
-    $("bBook").disabled = false;
-  } catch (e) { $("menu").innerHTML = ""; msg("mainMsg", "Errore menu: " + e.message); }
+    $("bBook").disabled = menuData.modificabile === false;
+  } catch (e) { $("menu").innerHTML = ""; $("bAnnulla").classList.add("hidden"); msg("mainMsg", "Errore menu: " + e.message); }
 }
+// Un secondo clic su un piatto già scelto lo deseleziona (le portate sono facoltative)
+$("menu").addEventListener("pointerdown", e => {
+  const inp = e.target.closest("label.piatto")?.querySelector("input");
+  if (inp) inp.dataset.was = inp.checked ? "1" : "";
+});
+$("menu").addEventListener("click", e => {
+  const inp = e.target.closest("label.piatto")?.querySelector("input");
+  if (!inp || e.target !== inp) return;
+  if (inp.dataset.was === "1") { inp.checked = false; inp.dataset.was = ""; }
+});
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 $("bBook").onclick = async () => {
@@ -200,9 +216,21 @@ $("bBook").onclick = async () => {
   const piatti = [...document.querySelectorAll("#menu input:checked")].map(i => i.value);
   if (!piatti.length) return msg("mainMsg", "Scegli almeno un piatto.");
   $("bBook").disabled = true; msg("mainMsg", "Prenotazione in corso…", true);
-  try { await call("prenota", { data: d, piatti }); localStorage.setItem(bookedKey(d), "1"); refreshBadge(); msg("mainMsg", "Prenotazione effettuata ✓", true); }
+  try {
+    const r = await call("prenota", { data: d, piatti });
+    await markBooked(d);
+    await loadMenu();
+    msg("mainMsg", r.modificata ? "Prenotazione modificata ✓" : "Prenotazione effettuata ✓", true);
+  }
+  catch (e) { msg("mainMsg", "Errore: " + e.message); $("bBook").disabled = false; }
+};
+$("bAnnulla").onclick = async () => {
+  const d = $("data").value;
+  if (!confirm("Annullare la prenotazione del " + d.split("-").reverse().join("/") + "?")) return;
+  $("bAnnulla").disabled = true; msg("mainMsg", "Annullamento in corso…", true);
+  try { await call("annulla", { data: d }); await markBooked(d, false); await loadMenu(); msg("mainMsg", "Prenotazione annullata.", true); }
   catch (e) { msg("mainMsg", "Errore: " + e.message); }
-  finally { $("bBook").disabled = false; }
+  finally { $("bAnnulla").disabled = false; }
 };
 
 // ---------- Esplora API ----------
@@ -215,37 +243,66 @@ $("bRaw").onclick = async () => {
   } catch (e) { $("rOut").textContent = "Errore: " + e.message; }
 };
 
-// ---------- Conto alla rovescia e promemoria ----------
-const REMIND = ["09:00", "09:30", "09:50"];
-$("bNotif").onclick = async () => {
-  const p = await Notification.requestPermission();
-  $("bNotif").textContent = p === "granted" ? "Promemoria attivi" : "Notifiche bloccate";
+// ---------- Stato "prenotato" condiviso col server (ferma i promemoria push) ----------
+const PUSH = "/.netlify/functions/push";
+const pushCall = b => fetch(PUSH, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }).then(r => r.json());
+async function markBooked(d, valore = true) {
+  valore ? localStorage.setItem(bookedKey(d), "1") : localStorage.removeItem(bookedKey(d));
+  refreshBadge();
+  try { await pushCall({ action: "prenotato", data: d, valore }); } catch {}
+}
+async function syncBooked() {
+  const d = $("data").value || today();
+  refreshBadge();
+  try { const r = await pushCall({ action: "stato", data: d }); r.prenotato ? localStorage.setItem(bookedKey(d), "1") : localStorage.removeItem(bookedKey(d)); refreshBadge(); } catch {}
+}
+$("bFatto").onclick = () => {
+  const d = $("data").value || today();
+  markBooked(d, !isBooked(d));
 };
-if ("Notification" in window && Notification.permission === "granted") $("bNotif").textContent = "Promemoria attivi";
+const _rb = refreshBadge;
+refreshBadge = function () { _rb(); $("bFatto").textContent = isBooked($("data").value || today()) ? "Segna come non prenotato" : "Ho già prenotato"; };
 
+// ---------- Notifiche push (VAPID) ----------
+const b64u = s => { const p = "=".repeat((4 - s.length % 4) % 4); return Uint8Array.from(atob((s + p).replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0)); };
+async function pushState() {
+  if (!("PushManager" in window)) { $("bNotif").textContent = "Push non supportate"; $("bNotif").disabled = true; return; }
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  $("bNotif").textContent = sub ? "Disattiva notifiche push" : "Attiva notifiche push";
+  $("bTest").classList.toggle("hidden", !sub);
+  return { reg, sub };
+}
+$("bNotif").onclick = async () => {
+  try {
+    const { reg, sub } = await pushState();
+    if (sub) { await pushCall({ action: "unsubscribe", endpoint: sub.endpoint }); await sub.unsubscribe(); }
+    else {
+      if (await Notification.requestPermission() !== "granted") return msg("mainMsg", "Permesso notifiche negato.");
+      const { publicKey } = await fetch(PUSH).then(r => r.json());
+      if (!publicKey) return msg("mainMsg", "VAPID_PUBLIC_KEY non configurata su Netlify.");
+      const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(publicKey) });
+      await pushCall({ action: "subscribe", sub: s.toJSON() });
+      msg("mainMsg", "Notifiche attive: lun–ven alle 9:00, 9:30 e 9:50 finché non prenoti.", true);
+    }
+    pushState();
+  } catch (e) { msg("mainMsg", "Errore push: " + e.message); }
+};
+$("bTest").onclick = async () => { const r = await pushCall({ action: "test" }); msg("mainMsg", `Prova inviata a ${r.inviati}/${r.totali} dispositivi.`, true); };
+
+// ---------- Conto alla rovescia ----------
 function tick() {
-  const now = new Date(), d = today();
-  const dl = new Date(now); dl.setHours(10, 0, 0, 0);
+  const now = new Date(), dl = new Date(now); dl.setHours(10, 0, 0, 0);
   const left = dl - now;
   $("count").textContent = left > 0
     ? [left / 3.6e6, (left / 6e4) % 60, (left / 1e3) % 60].map(n => String(Math.floor(n)).padStart(2, "0")).join(":")
     : "chiuso";
-
-  const weekday = now.getDay() >= 1 && now.getDay() <= 5;
-  const hm = now.toTimeString().slice(0, 5);
-  if (weekday && REMIND.includes(hm) && !isBooked(d) && window.Notification?.permission === "granted") {
-    const k = "mensa.notif." + d + hm;
-    if (!localStorage.getItem(k)) {
-      localStorage.setItem(k, "1");
-      const n = new Notification("Prenota la mensa", { body: `Mancano ${$("count").textContent} alle 10:00`, tag: "mensa", requireInteraction: true });
-      n.onclick = () => { window.focus(); n.close(); };
-    }
-  }
 }
 setInterval(tick, 1000); tick();
+document.addEventListener("visibilitychange", () => { if (!document.hidden && cred) syncBooked(); });
 
 // ---------- Avvio ----------
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then(pushState).catch(() => {});
 show(localStorage.getItem(KEY) ? "vLock" : "vSetup");
 </script>
 </body>
