@@ -92,6 +92,12 @@
       <div id="mainMsg"></div>
     </div>
 
+    <details class="card" id="storicoBox">
+      <summary>Storico prenotazioni</summary>
+      <div class="row" style="margin-top:10px"><button class="btn sec" id="bStorico">Aggiorna</button></div>
+      <div id="storico"></div>
+    </details>
+
     <details class="card">
       <summary>Esplora API (debug)</summary>
       <p class="muted">Fa login con le tue credenziali e chiama un percorso di citypost.ristocloud.it.</p>
@@ -166,7 +172,7 @@ $("bUnlock").onclick = async () => {
 };
 $("uPin").onkeydown = e => { if (e.key === "Enter") $("bUnlock").click(); };
 $("bReset").onclick = () => { if (confirm("Cancellare le credenziali salvate?")) { localStorage.removeItem(KEY); show("vSetup"); } };
-$("bLock").onclick = () => { cred = null; menuData = null; $("menu").innerHTML = ""; show("vLock"); };
+$("bLock").onclick = () => { cred = null; menuData = null; $("menu").innerHTML = $("storico").innerHTML = ""; $("storicoBox").open = false; show("vLock"); };
 $("bSito").onclick = () => window.open(SITE, "_blank");
 
 function enterMain() { show("vMain"); $("data").value = today(); syncBooked(); loadMenu(); }
@@ -184,7 +190,8 @@ async function loadMenu() {
   const d = $("data").value; $("menu").innerHTML = '<p class="muted">Caricamento…</p>'; msg("mainMsg"); $("bBook").disabled = true;
   try {
     menuData = await call("menu", { data: d });
-    if (menuData.prenotato && !isBooked(d)) markBooked(d);
+    // RistoCloud è la fonte di verità: allinea lo stato del server in entrambi i sensi
+    markBooked(d, !!menuData.prenotato);
     $("bAnnulla").classList.toggle("hidden", !menuData.prenotato);
     $("bBook").textContent = menuData.prenotato ? "Modifica prenotazione" : "Prenota";
     if (!menuData.portate?.length) { $("menu").innerHTML = '<p class="muted">Nessun piatto disponibile per questo giorno.</p>'; return; }
@@ -232,6 +239,24 @@ $("bAnnulla").onclick = async () => {
   catch (e) { msg("mainMsg", "Errore: " + e.message); }
   finally { $("bAnnulla").disabled = false; }
 };
+
+// ---------- Storico ----------
+const fmtData = d => new Date(d + "T12:00:00").toLocaleDateString("it-IT", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
+async function loadStorico() {
+  $("storico").innerHTML = '<p class="muted">Caricamento…</p>';
+  try {
+    const { prenotazioni } = await call("storico");
+    if (!prenotazioni.length) { $("storico").innerHTML = '<p class="muted">Nessuna prenotazione.</p>'; return; }
+    $("storico").innerHTML = prenotazioni.map(p => `
+      <div class="portata">
+        <h3>${esc(fmtData(p.data))}${p.modificabile ? ' <small class="badge ok">modificabile</small>' : ""}</h3>
+        <div>${p.piatti.map(esc).join(" · ") || '<span class="muted">nessun piatto</span>'}</div>
+        <small class="muted">${esc(p.turno)} · ${esc(p.codice)}</small>
+      </div>`).join("");
+  } catch (e) { $("storico").innerHTML = ""; msg("storico", "Errore storico: " + e.message); }
+}
+$("bStorico").onclick = loadStorico;
+$("storicoBox").addEventListener("toggle", () => { if ($("storicoBox").open && !$("storico").innerHTML) loadStorico(); });
 
 // ---------- Esplora API ----------
 $("bRaw").onclick = async () => {

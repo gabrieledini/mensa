@@ -114,10 +114,9 @@ const RC = {
   // { prenotato, prenotazioneId, scelti: [id], scadenza, portate: [{ nome, piatti: [{ id, nome, note }] }] }
   async menu(s, data) {
     const { html, giorno } = await this.pagina(s, data);
-    const id = P.var(html, "prenotazioni_id");
-    const prenotazioneId = id && id !== "null" && id !== "0" && id !== "''" ? id : null;
+    const prenotazioneId = P.idPrenotazione(html);
     let scelti = [];
-    try { scelti = Object.keys(JSON.parse(P.var(html, "lista_piatti") || "{}")); } catch {}
+    if (prenotazioneId) try { scelti = Object.keys(JSON.parse(P.var(html, "lista_piatti") || "{}")); } catch {}
     return {
       giorno,
       prenotato: !!prenotazioneId,
@@ -135,8 +134,7 @@ const RC = {
     const { html, path } = await this.pagina(s, data);
     const h = P.hidden(html);
     const ts = P.var(html, "timestamp_selezionato");
-    const id = P.var(html, "prenotazioni_id");
-    const prenotazioneId = id && /^\d+$/.test(id) && id !== "0" ? id : null;
+    const prenotazioneId = P.idPrenotazione(html);
     const ref = BASE + path;
     const comuni = [
       ["refettori_id", h.refettori_id || "1"], ["tipo_menu_id", h.tipo_menu_id || "1"],
@@ -163,10 +161,19 @@ const RC = {
     return { ok: true, modificata: !!prenotazioneId };
   },
 
+  // Storico: GET /gestione_prenotazioni/1, tabella con una riga per prenotazione
+  async storico(s) {
+    const r = await fetch(BASE + "/gestione_prenotazioni/1", {
+      headers: this.headers(s, { Accept: "text/html", Referer: BASE + "/area-riservata" }), redirect: "manual",
+    });
+    if (r.status !== 200) throw new Error("Storico: " + r.status + " (sessione scaduta?)");
+    return { prenotazioni: P.storico(await r.text()) };
+  },
+
   async annulla(s, data) {
     const { html, path } = await this.pagina(s, data);
-    const id = P.var(html, "prenotazioni_id");
-    if (!id || !/^\d+$/.test(id) || id === "0") throw new Error("Nessuna prenotazione da annullare per questo giorno");
+    const id = P.idPrenotazione(html);
+    if (!id) throw new Error("Nessuna prenotazione da annullare per questo giorno");
     const r = await this.ajax(s, "/gestione_prenotazioni/annulla", new URLSearchParams({ prenotazioni_id: id }), BASE + path);
     if (r.j?.status !== "success") throw new Error(P.errore(r.j, "Annullamento non riuscito (" + r.status + ")"));
     return { ok: true };
@@ -222,6 +229,34 @@ const P = {
     return [...gruppi].sort((a, b) => (ordine.indexOf(a[0]) + 1 || 99) - (ordine.indexOf(b[0]) + 1 || 99))
       .map(([dt, piatti]) => ({ nome: nomi[dt] || "Altro", piatti }));
   },
+  // Solo un numero positivo indica una prenotazione esistente: la pagina di un
+  // giorno senza prenotazione può contenere null, 0, "", '' o false
+  idPrenotazione(html) {
+    const v = (P.var(html, "prenotazioni_id") || "").replace(/^['"]|['"]$/g, "");
+    return /^[1-9]\d*$/.test(v) ? v : null;
+  },
+  storico(html) {
+    const tb = (html.match(/<tbody>([\s\S]*?)<\/tbody>/) || [])[1] || "";
+    const out = [];
+    for (const [riga] of tb.matchAll(/<tr>[\s\S]*?<\/tr>/g)) {
+      const td = [...riga.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map(m => m[1]);
+      const d = (td[0] || "").match(/(\d\d)\/(\d\d)\/(\d{4})/);
+      if (!d) continue;
+      const parti = (x) => (x || "").split(/<br\s*\/?>/i).map(P.txt).filter(Boolean);
+      const [codice, ...resto] = parti(td[2]);
+      const azioni = td.slice(3).join(" ");
+      out.push({
+        data: `${d[3]}-${d[2]}-${d[1]}`,
+        pasto: parti(td[0])[1] || "",
+        turno: parti(td[1]).slice(1).join(" "),
+        codice: codice || "",
+        id: (riga.match(/dettaglio\/(\d+)/) || [])[1] || null,
+        piatti: resto.filter(x => /^Nr\./.test(x)).map(x => x.replace(/^Nr\.\s*(\d+)\s*/, (m, n) => n === "1" ? "" : n + " × ")),
+        modificabile: /annulla|modifica/i.test(P.txt(azioni)),
+      });
+    }
+    return out;
+  },
   errore(j, def) {
     const m = j && (j.messaggio || j.message || j.msg || j.error || j.errore);
     return m ? P.txt(String(m).replace(/<br\s*\/?>/gi, " ")) : def;
@@ -255,6 +290,7 @@ exports.handler = async (event) => {
       case "menu": return json(200, await RC.menu(s, data));
       case "prenota": return json(200, await RC.prenota(s, data, (piatti || []).map(String).filter(x => /^\d+$/.test(x))));
       case "annulla": return json(200, await RC.annulla(s, data));
+      case "storico": return json(200, await RC.storico(s));
       case "raw": {
         // Esplorazione API: solo path relativi su citypost.ristocloud.it
         if (!path || !path.startsWith("/")) return json(400, { error: "path relativo richiesto" });

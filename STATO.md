@@ -1,6 +1,6 @@
 # Mensa – stato del lavoro
 
-Aggiornato: 16/12/2026
+Aggiornato: 18/12/2026
 
 App per ricordare e velocizzare la prenotazione giornaliera della mensa su RistoCloud (https://citypost.ristocloud.it/auth), da fare entro le 10:00.
 
@@ -71,7 +71,17 @@ Tutte le POST sono form-urlencoded. Le chiamate AJAX hanno `X-Requested-With: XM
   - `menu`, con `prenotato`, `scelti` e `scadenza`
   - `prenota`, che modifica la prenotazione se esiste già
   - `annulla`
+  - `storico`: legge `GET /gestione_prenotazioni/1`, una tabella con data, turno, codice e piatti (circa 40 righe, senza paginazione)
 - Prova del parser in locale: un fetch simulato che restituisce le pagine salvate, tramite `exports._P`. Il login è stato provato con credenziali vere tramite `esplora.mjs`.
+
+## Incidente del 18/12/2026
+
+Le notifiche non sono arrivate perché sul server `prenotato/2026-12-18` valeva "1", anche se su RistoCloud non c'era nessuna prenotazione.
+
+- **Causa probabile**: `menu` considerava "prenotato" qualunque valore di `var prenotazioni_id` diverso da `null`, `0` e `''`. Bastava aprire l'app prima delle 9:00 perché il server venisse segnato come prenotato.
+- **Correzioni**:
+  - ora conta solo un id numerico (`P.idPrenotazione`);
+  - quando l'app carica il menu, allinea lo stato del server a RistoCloud nei due sensi, quindi un errore si corregge da solo.
 
 ## Da fare
 
